@@ -29,7 +29,7 @@ Ask only for missing items. Default aggressively when the user is vague.
 
 Collect these knobs:
 
-- **goal**: `beginner-learning` | `quick-read` | `exam-prep` | `literature-review` | `replication` | `citation-harvest`
+- **goal**: `beginner-learning` | `quick-read` | `exam-prep` | `literature-review` | `replication` | `citation-harvest` | `business-finance`
 - **style**: `mentor` | `top-student` | `critical-researcher` | `executive-brief`
 - **density**: `light` | `medium` | `heavy` | `teaching`
 - **note depth**: `brief` | `explain` | `teach`
@@ -161,28 +161,35 @@ Prioritize:
 - definitions worth quoting
 - limitation statements that prevent overclaiming
 
-### Step 5: Write mentor-style notes
+#### business-finance
+Prioritize:
+- plain-language definitions of financial and business metrics (EBITDA, ARR, NRR, gross margin, burn multiple, cash flow, SBC)
+- concrete facts separated from PR/boilerplate claims
+- risk factors, key assumptions, and unit-economics red flags
+- `[跳过]` notes marking legal boilerplate or fictional filler stories
 
-Notes must add value. Avoid empty comments like “important”.
+### Step 5: Write plain-language reader-first notes
+
+Write for someone who **does not understand this paper yet**. A note earns its place only when it removes a reading obstacle, explains a term or argument in plain words, or tells the reader what to read/skip next. Avoid empty comments like “important” and avoid book-review commentary.
 
 Use short labels like:
 
-- `[先看]`
-- `[主张]`
-- `[证据]`
-- `[限制]`
-- `[人话]`
-- `[复述]`
-- `[方法]`
-- `[为什么重要]`
+- `[怎么读]` — which sections to read closely, which pages connect together
+- `[跳过]` — fictional case studies, promo paragraphs, or repetitive passages safe to skim
+- `[词解]` — plain-language definition of an acronym, metric, or jargon term (include how a metric is computed or a tiny example)
+- `[人话]` — rewrite a dense sentence into everyday speech
+- `[前提]` — scope boundary or condition under which the claim holds (neutral, matter-of-fact)
+- `[核心]` / `[主张]` — the plain takeaway of a key paragraph
+- `[证据]` / `[方法]` / `[基准]` — what example, experiment, or number backs the claim
+- `[限制]` / `[别搞混]` — caveats, counter-examples, or easily confused terms
 
-Write notes in one of these patterns:
+Hard rules for note quality (see examples in `references/annotation-styles.md`):
 
-- **segment function**: explain what role the passage plays in the paper
-- **plain-language translation**: rewrite dense academic prose into simple language
-- **reading instruction**: tell the user whether to skim, study, compare, or memorize
-- **critical warning**: point out a limitation, assumption, or overclaim risk
-- **reuse hint**: say whether the line is good for review writing or oral explanation
+- **Never copy unexplained jargon or acronyms** from the paper into a note. The first time an acronym appears (e.g., `ARR`, `NRR`, `CAC`, `burn multiple`, `p-value`, `ablation`), explain it in plain words.
+- **Never front-load later concepts** on page 1 before the reader has met them.
+- **Never preach or lecture** (avoid “别急着……”, “赶紧……”, “顺序搞反会早夭”, “最危险的陷阱是……”); state facts, premises, and concrete effects plainly.
+- **Never use AI summary clichés or corporate buzzwords** (avoid “破掉二分法”, “核心矛盾”, “内部张力”, “杀手锏”, “免死金牌”, “通关勋章”, “赋能/抓手/闭环/链路/颗粒度/心智”).
+- **Never merely paraphrase an obvious sentence** without adding term explanation, cross-page context, or reading guidance.
 
 ## Density policy
 
@@ -258,7 +265,7 @@ Backups: `--backup` copies the original to `paper.pdf.bak-paper-coach` only if t
 - Coverage below 90% emits `[warn] [partial]`, and multiple matches beyond `limit` emit `[warn] ambiguous`. Phrases that still do not match emit `[warn] no match` and are skipped; retry only the failed items with a shorter phrase.
 - `page` counts from 1. An item whose `page` is not in the PDF is reported on stderr as `[warn] page … is not in this PDF` and skipped; the other items are still written.
 - `limit` must be an integer ≥ 1 (`0`, negative, or non-integer values are skipped with a warning). With `limit` above 1, each occurrence of the phrase gets its own highlight, including occurrences on neighbouring lines.
-- Without `--json`, the script prints the number of annotation objects written: one highlight plus one note for each item that has a note.
+- Without `--json`, the script prints the number of annotation objects written. By default (`--note-style highlight`), each item writes **one** highlight carrying the note text directly so Zotero's sidebar does not show every note twice. Use `--note-style both` when viewing in PDF readers (like Preview or Acrobat) that benefit from margin sticky-note icons, or `--note-style icon` for sticky notes only.
 - Every annotation is stamped with the author name `Zotero Paper Coach`; that author name is what `remove_coach_annots.py` matches.
 - If the PDF is open in a reader that locks it (common on Windows), the scripts stop with a message asking the user to close the file; retry after they do.
 - `import_pdf_to_zotero.py` bypasses system HTTP(S) proxies for `127.0.0.1:23119`, emits UTF-8 output safely on Windows, and accepts `--data-dir` for custom Zotero data folders. If upload fails after sending with `"imported": "unknown"`, check Zotero before retrying to avoid duplicate imports.

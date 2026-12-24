@@ -118,6 +118,19 @@ Prioritize:
 - limitation lines that constrain reuse
 - orange summary lines
 
+### business-finance
+
+Reader wants:
+
+- to understand earnings reports, prospectuses, analyst reports, or business essays without getting lost in financial/SaaS acronyms
+
+Prioritize:
+
+- plain-language metric definitions (EBITDA, ARR, NRR, gross margin, burn multiple, cash flow, SBC)
+- concrete numbers separated from PR claims
+- risk disclosures, key assumptions, and unit-economics caveats
+- `[跳过]` tags on legal boilerplate and fictional filler cases
+
 ## Style overlays
 
 ### mentor

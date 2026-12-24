@@ -71,3 +71,14 @@ Favor:
 - scoped conclusions
 - clearly bounded result statements
 - explicit limitation sentences that prevent misuse
+
+## business-finance
+
+Reader need:
+- read earnings reports, prospectuses, analyst reports, or practitioner essays (like PMF frameworks) without drowning in finance/SaaS jargon
+
+Favor:
+- plain-language definitions of financial and business metrics (e.g. EBITDA, ARR, NRR, gross margin, burn multiple, cash flow, SBC)
+- facts separated from PR/boilerplate claims
+- explicit risk factors, assumptions, and unit-economics red flags
+- `[跳过]` hints for legal boilerplate or fictional filler stories

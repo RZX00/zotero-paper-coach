@@ -92,25 +92,25 @@ def assert_quads_match(quads, expected):
 
 def test_plain_phrase_still_matches():
     count, err, n_highlights, quads = run_plan('We introduce ReAct')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)  # highlight + note
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert_quads_match(quads, literal_rects('We introduce ReAct'))
 
 
 def test_ligature_phrase_written_as_plain_letters():
     count, err, _, quads = run_plan('uses task-specific actions in an interleaved manner')
-    assert count == 2, err
+    assert count == 1, err
     assert_quads_match(quads, literal_rects('uses task-speci\ufb01c actions in an interleaved manner'))
 
 
 def test_ligature_phrase_written_as_ligature_character():
     count, err, _, _ = run_plan('uses task-speci\ufb01c actions')
-    assert count == 2, err
+    assert count == 1, err
 
 
 def test_hyphenated_compound_across_line_break():
     # 'prompt-based' as a writer spells it; the page shows 'prompt-' / 'based'.
     count, err, n_highlights, quads = run_plan('a novel prompt-based paradigm to synergize')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert_quads_match(quads, [
         *literal_rects('a novel prompt-'),
         *literal_rects('based paradigm to synergize'),
@@ -122,12 +122,12 @@ def test_other_spellings_of_the_line_break_still_match():
                    'a novel prompt-\nbased paradigm',  # copied straight from extracted text
                    'a novel promptbased paradigm'):    # hyphen dropped
         count, err, _, _ = run_plan(phrase)
-        assert count == 2, (phrase, err)
+        assert count == 1, (phrase, err)
 
 
 def test_ligature_and_line_break_in_one_phrase():
     count, err, _, quads = run_plan('a significantly different prompt-based approach that was first tested in the flow')
-    assert count == 2, err
+    assert count == 1, err
     assert_quads_match(quads, [
         *literal_rects('a signi\ufb01cantly different prompt-'),
         *literal_rects('based approach that was \ufb01rst tested in the \ufb02ow'),
@@ -168,7 +168,7 @@ def test_same_line_font_switch_is_not_truncated():
         p.insert_text((170, 100), ' outperforms CoT on benchmarks.', fontname='tiro', fontsize=11)
 
     count, err, n_highlights, _, texts = run_custom_plan(build, 'Our method ReAct outperforms CoT on benchmarks.')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert err == '', err
     joined = ' '.join(texts)
     for token in ('Our method', 'ReAct', 'outperforms CoT on benchmarks.'):
@@ -184,7 +184,7 @@ def test_cross_column_wrap_is_one_highlight():
     count, err, n_highlights, quads, texts = run_custom_plan(
         build, 'We show that interleaved reasoning and acting improves decision accuracy'
     )
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert len(quads) == 2, quads
     assert err == '', err
     joined = ' '.join(texts)
@@ -198,7 +198,7 @@ def test_curly_quotes_match_straight_quotes():
         p.insert_text((72, 100), 'This synergy between \u201cacting\u201d and \u2018reasoning\u2019 works.', fontname='F0', fontsize=11)
 
     count, err, n_highlights, _, _ = run_custom_plan(build, 'This synergy between "acting" and \'reasoning\' works.')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert err == '', err
 
 
@@ -209,7 +209,7 @@ def test_endash_emdash_and_minus_match_ascii_hyphen():
         p.insert_text((72, 100), 'Success improves by 10\u201334% in A\u2014B with \u22120.5 loss.', fontname='F0', fontsize=11)
 
     count, err, n_highlights, _, _ = run_custom_plan(build, 'Success improves by 10-34% in A-B with -0.5 loss.')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert err == '', err
 
 
@@ -223,7 +223,7 @@ def test_cjk_wrapped_across_lines_matches():
     count, err, n_highlights, quads, texts = run_custom_plan(
         build, '本文提出一种将推理轨迹与任务动作交替结合的新型提示框架。'
     )
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert len(quads) == 2, quads
     assert err == '', err
     assert '本文提出一种将推理轨迹与任务动作' in ''.join(texts) and '交替结合的新型提示框架。' in ''.join(texts), texts
@@ -247,7 +247,7 @@ def test_hyphen_fidelity_protects_signs_ranges_and_prefers_exact():
         p.insert_text((72, 120), 'Second effect was \u22120.12 here.', fontname='F0', fontsize=11)
 
     count, err, n_highlights, _, texts = run_custom_plan(build_pos_and_neg, 'effect was \u22120.12')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert err == '', err
     assert '\u22120.12' in ' '.join(texts) or '-0.12' in ' '.join(texts), texts
 
@@ -259,7 +259,7 @@ def test_hyphen_fidelity_protects_signs_ranges_and_prefers_exact():
         p.insert_text((72, 120), 'Each group had 1\u20135 people in phase two.', fontname='F0', fontsize=11)
 
     count, err, n_highlights, _, texts = run_custom_plan(build_range, '1\u20135 people')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert err == '', err
     assert '1\u20135' in ' '.join(texts), texts
 
@@ -270,7 +270,7 @@ def test_hyphen_fidelity_protects_signs_ranges_and_prefers_exact():
         p.insert_text((72, 120), 'Stage two pre-training improves transfer.', fontsize=11)
 
     count, err, n_highlights, _, texts = run_custom_plan(build_compound, 'pre-training')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
     assert err == '', err
     assert 'pre-training' in ' '.join(texts), texts
 
@@ -280,7 +280,7 @@ def test_hyphen_fidelity_protects_signs_ranges_and_prefers_exact():
         p.insert_text((72, 100), 'Data collected during COVID19 lockdowns.', fontsize=11)
 
     count, err, n_highlights, _, _ = run_custom_plan(build_covid, 'COVID-19')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
 
     # 6) APA leading-zero-omitted negative ('r = −.32') must NOT match positive 'r = .32'.
     def build_apa_pos(doc):
@@ -306,7 +306,26 @@ def test_hyphen_fidelity_protects_signs_ranges_and_prefers_exact():
         p.insert_text((72, 100), 'We ran 10fold cross validation.', fontsize=11)
 
     count, err, n_highlights, _, _ = run_custom_plan(build_fold, '10-fold')
-    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert (count, n_highlights) == (1, 1), (count, n_highlights, err)
+
+
+def test_note_style_both_writes_highlight_and_text_icon():
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / 'paper.pdf'
+        plan = Path(tmp) / 'plan.json'
+        make_pdf(pdf)
+        plan.write_text(json.dumps([{'page': 1, 'phrase': 'We introduce ReAct', 'note': 'n'}]), encoding='utf-8')
+        r = subprocess.run([sys.executable, '-I', str(SCRIPT), str(pdf), str(plan), '--note-style', 'both'],
+                           capture_output=True, text=True, encoding='utf-8')
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == '2', r.stdout
+        doc = fitz.open(pdf)
+        try:
+            page = doc[0]
+            kinds = [a.type[1] for a in page.annots()]
+        finally:
+            doc.close()
+        assert kinds.count('Highlight') == 1 and kinds.count('Text') == 1, kinds
 
 
 def test_group_wrapped_hits_does_not_merge_adjacent_wrapped_occurrences():
