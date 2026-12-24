@@ -107,7 +107,7 @@ flowchart TD
 
 | 配置项 | 可选值 | 默认 |
 |---|---|---|
-| `goal` 阅读目标 | `beginner-learning` 入门理解、`quick-read` 快速抓重点、`exam-prep` 备考、`literature-review` 文献综述、`replication` 复现实验、`citation-harvest` 提取可引用观点 | `beginner-learning` |
+| `goal` 阅读目标 | `beginner-learning` 入门理解、`quick-read` 快速抓重点、`exam-prep` 备考、`literature-review` 文献综述、`replication` 复现实验、`citation-harvest` 提取可引用观点、`business-finance` 财报/商业长文精读 | `beginner-learning` |
 | `style` 风格 | `mentor` 导师型、`top-student` 学霸型、`critical-researcher` 批判型研究员、`executive-brief` 极简摘要官 | `mentor` |
 | `density` 密度 | `light`、`medium`、`heavy`、`teaching` | `medium` |
 | `note depth` 边注深度 | `brief`、`explain`、`teach` | `explain` |

@@ -29,7 +29,7 @@ Ask only for missing items. Default aggressively when the user is vague.
 
 Collect these knobs:
 
-- **goal**: `beginner-learning` | `quick-read` | `exam-prep` | `literature-review` | `replication` | `citation-harvest`
+- **goal**: `beginner-learning` | `quick-read` | `exam-prep` | `literature-review` | `replication` | `citation-harvest` | `business-finance`
 - **style**: `mentor` | `top-student` | `critical-researcher` | `executive-brief`
 - **density**: `light` | `medium` | `heavy` | `teaching`
 - **note depth**: `brief` | `explain` | `teach`
@@ -160,6 +160,13 @@ Prioritize:
 - scoped findings
 - definitions worth quoting
 - limitation statements that prevent overclaiming
+
+#### business-finance
+Prioritize:
+- plain-language definitions of financial and business metrics (EBITDA, ARR, NRR, gross margin, burn multiple, cash flow, SBC)
+- concrete facts separated from PR/boilerplate claims
+- risk factors, key assumptions, and unit-economics red flags
+- `[跳过]` notes marking legal boilerplate or fictional filler stories
 
 ### Step 5: Write plain-language reader-first notes
 
