@@ -282,6 +282,32 @@ def test_hyphen_fidelity_protects_signs_ranges_and_prefers_exact():
     count, err, n_highlights, _, _ = run_custom_plan(build_covid, 'COVID-19')
     assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
 
+    # 6) APA leading-zero-omitted negative ('r = −.32') must NOT match positive 'r = .32'.
+    def build_apa_pos(doc):
+        p = doc.new_page()
+        p.insert_text((72, 100), 'correlation r = .32 here.', fontsize=11)
+
+    count, err, n_highlights, _, _ = run_custom_plan(build_apa_pos, 'r = \u2212.32')
+    assert (count, n_highlights) == (0, 0), (count, n_highlights, err)
+    assert '[warn] no match' in err, err
+
+    # 7) Fallback dehyphenate() must NOT join numeric range '1- 5 people' into '15 people'.
+    def build_range_pos(doc):
+        p = doc.new_page()
+        p.insert_text((72, 100), 'We had 15 people overall.', fontsize=11)
+
+    count, err, n_highlights, _, _ = run_custom_plan(build_range_pos, '1- 5 people')
+    assert (count, n_highlights) == (0, 0), (count, n_highlights, err)
+    assert '[warn] no match' in err, err
+
+    # 8) Digit-hyphen-letter ('10-fold') can still match '10fold' when no exact form exists.
+    def build_fold(doc):
+        p = doc.new_page()
+        p.insert_text((72, 100), 'We ran 10fold cross validation.', fontsize=11)
+
+    count, err, n_highlights, _, _ = run_custom_plan(build_fold, '10-fold')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+
 
 def test_group_wrapped_hits_does_not_merge_adjacent_wrapped_occurrences():
     sys.path.insert(0, str(SCRIPT.parent))

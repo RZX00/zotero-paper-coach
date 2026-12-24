@@ -66,7 +66,7 @@ def normalize_phrase(text):
 def dehyphenate(text):
     # Extracted text keeps end-of-line hyphenation ('gener-\nalization'), while
     # PyMuPDF's search matches the joined word ('generalization').
-    return re.sub(r'(\w)-\s+(\w)', r'\1\2', text)
+    return re.sub(r'([^\W\d])-\s+(\w)', r'\1\2', text)
 
 
 def fold(text):
@@ -173,7 +173,7 @@ def _hyphen_fidelity(m, text, owner):
             continue
         before = text[p - 1] if p > m.start() else ' '
         after = text[p] if p < m.end() else ' '
-        if after.isdigit() and not before.isalpha():
+        if not (before.isalpha() or (before.isdigit() and after.isalpha())):
             return 0
         level = 1
     return level
