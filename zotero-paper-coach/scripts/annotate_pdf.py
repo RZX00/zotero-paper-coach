@@ -363,24 +363,26 @@ def _rects_match(r1, r2, tol=2.0):
     )
 
 
-def _existing_coach_highlights(page):
+def _existing_coach_annots(page, note_style):
     existing = []
     annots = page.annots()
     if not annots:
         return existing
+    target_type = fitz.PDF_ANNOT_TEXT if note_style == 'icon' else fitz.PDF_ANNOT_HIGHLIGHT
     for a in annots:
-        if a.type[0] != fitz.PDF_ANNOT_HIGHLIGHT:
+        if a.type[0] != target_type:
             continue
         info = a.info or {}
         if info.get('title') == AUTHOR:
-            existing.append((_annot_bounds(a), (info.get('content') or '').strip()))
+            rect = a.rect if note_style == 'icon' else _annot_bounds(a)
+            existing.append((rect, (info.get('content') or '').strip()))
     return existing
 
 
-def _is_duplicate_highlight(seen, rect, note_text):
+def _is_duplicate_annot(seen, rect, note_text, tol=2.0):
     norm_note = (note_text or '').strip()
     for prev_rect, prev_note in seen:
-        if prev_note == norm_note and _rects_match(prev_rect, rect):
+        if prev_note == norm_note and _rects_match(prev_rect, rect, tol=tol):
             return True
     return False
 
@@ -406,6 +408,13 @@ def main():
     ap.add_argument('--report', help='Write a structured UTF-8 JSON report to this path')
     ap.add_argument('--json', action='store_true', help='Print the structured JSON report to stdout instead of the integer count')
     ap.add_argument('--strict', action='store_true', help='Exit with code 1 if any item is missed, partial, or invalid')
+    ap.add_argument(
+        '--note-style',
+        choices=('highlight', 'icon', 'both'),
+        default='highlight',
+        help='Where to store note text: highlight (default, avoids duplicate entries in Zotero sidebar), '
+             'icon (sticky note icon only), or both (highlight + margin sticky note icon)',
+    )
     args = ap.parse_args()
 
     if args.report:
@@ -434,6 +443,7 @@ def main():
     report = {
         'pdf': args.pdf,
         'dry_run': args.dry_run,
+        'note_style': args.note_style,
         'total_items': len(plan),
         'matched': 0,
         'partial': 0,
@@ -525,6 +535,24 @@ def main():
         note = _extract_note(item)
         limit = raw_limit
 
+        if args.note_style == 'icon' and not note:
+            print(f"[warn] icon note-style requires a non-empty note on item {idx} (page {page_no}); skipped", file=sys.stderr)
+            report['skipped'] += 1
+            report['items'].append({
+                'index': idx,
+                'item_id': item_id,
+                'page': page_no,
+                'phrase': raw_phrase_val,
+                'status': 'invalid_item',
+                'match_count': 0,
+                'written': 0,
+                'would_write': 0,
+                'coverage': 0.0,
+                'matched_text': '',
+                'matcher': None,
+            })
+            continue
+
         groups = find_folded_matches(page, phrase)
         matcher = 'folded' if groups else None
         if not groups:
@@ -561,7 +589,7 @@ def main():
             continue
 
         if page_no not in seen_by_page:
-            seen_by_page[page_no] = _existing_coach_highlights(page)
+            seen_by_page[page_no] = _existing_coach_annots(page, args.note_style)
         seen = seen_by_page[page_no]
 
         selected = groups[:limit]
@@ -594,24 +622,42 @@ def main():
                 )
 
             anchor = union_rect(group)
-            if _is_duplicate_highlight(seen, anchor, note):
+            icon_pt = (anchor.x1 + 8, anchor.y0)
+            dup_key_rect = fitz.Rect(icon_pt[0], icon_pt[1], icon_pt[0], icon_pt[1]) if args.note_style == 'icon' else anchor
+            dup_tol = 4.0 if args.note_style == 'icon' else 2.0
+            if args.note_style == 'icon':
+                dup = any(
+                    prev_note == note.strip()
+                    and abs(prev_rect.x0 - icon_pt[0]) <= dup_tol
+                    and abs(prev_rect.y0 - icon_pt[1]) <= dup_tol
+                    for prev_rect, prev_note in seen
+                )
+            else:
+                dup = _is_duplicate_annot(seen, dup_key_rect, note, tol=dup_tol)
+            if dup:
                 dup_count += 1
                 continue
 
-            seen.append((anchor, note.strip()))
-            item_would_write += 2 if note else 1
+            seen.append((dup_key_rect, note.strip()))
+            if args.note_style == 'highlight':
+                item_would_write += 1
+            elif args.note_style == 'icon':
+                item_would_write += 1 if note else 0
+            else:
+                item_would_write += 2 if note else 1
             if args.dry_run:
                 continue
 
-            annot_target = group[0] if len(group) == 1 else group
-            a = page.add_highlight_annot(annot_target)
-            a.set_colors(stroke=color)
-            a.set_info(title=AUTHOR, content=note)
-            a.update()
-            added += 1
-            item_written += 1
-            if note:
-                t = page.add_text_annot((anchor.x1 + 8, anchor.y0), note)
+            if args.note_style in ('highlight', 'both'):
+                annot_target = group[0] if len(group) == 1 else group
+                a = page.add_highlight_annot(annot_target)
+                a.set_colors(stroke=color)
+                a.set_info(title=AUTHOR, content=note)
+                a.update()
+                added += 1
+                item_written += 1
+            if args.note_style in ('icon', 'both') and note:
+                t = page.add_text_annot(icon_pt, note)
                 t.set_info(title=AUTHOR, content=note)
                 t.update()
                 added += 1

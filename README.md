@@ -67,7 +67,7 @@
 ```bash
 cp docs/demo/sample-paper.pdf demo.pdf
 python3 zotero-paper-coach/scripts/annotate_pdf.py demo.pdf docs/demo/sample-highlights.json --backup
-# 输出 12：6 处高亮 + 6 条边注；demo.pdf.bak-paper-coach 是原件备份
+# 输出 6：6 处高亮（每处自带边注，Zotero 左栏不重复）；想额外在页边放黄色便签图标加 --note-style both（输出 12）
 ```
 
 [`sample-paper.pdf`](./docs/demo/sample-paper.pdf) 是一页合成的示例稿。[`sample-highlights.json`](./docs/demo/sample-highlights.json) 是 Codex 在这页上运行时写出的标注计划，[`sample-paper.annotated.pdf`](./docs/demo/sample-paper.annotated.pdf) 是结果，[截图](./docs/assets/demo-agent-annotated.png)。

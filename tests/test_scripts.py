@@ -103,7 +103,7 @@ def test_v2_plan_object_is_accepted_directly():
     with tempfile.TemporaryDirectory() as tmp:
         pdf, r = annotate(tmp, TWO_PAGES, plan, '--backup')
         assert r.returncode == 0, r.stderr
-        assert r.stdout.strip() == '2', (r.stdout, r.stderr)
+        assert r.stdout.strip() == '1', (r.stdout, r.stderr)
         doc = fitz.open(pdf)
         try:
             page = doc[0]
@@ -112,8 +112,8 @@ def test_v2_plan_object_is_accepted_directly():
             contents = [a.info.get('content', '') for a in page_annots]
         finally:
             doc.close()
-        assert kinds.count('Highlight') == 1 and kinds.count('Text') == 1, kinds
-        assert all(c == '[主张] 核心句' for c in contents), contents
+        assert kinds == ['Highlight'], kinds
+        assert contents == ['[主张] 核心句'], contents
 
 
 def test_invalid_plan_shape_is_rejected_before_backup_or_touching_pdf():
@@ -145,8 +145,9 @@ def test_dry_run_and_report_do_not_modify_pdf_or_create_backup():
         assert not Path(str(pdf) + '.bak-paper-coach').exists()
         rep = json.loads(report_path.read_text(encoding='utf-8'))
         assert rep['dry_run'] is True
+        assert rep['note_style'] == 'highlight'
         assert (rep['matched'], rep['missed'], rep['written_annotations']) == (1, 1, 0), rep
-        assert rep['items'][0]['would_write'] == 2 and rep['items'][0]['status'] == 'matched'
+        assert rep['items'][0]['would_write'] == 1 and rep['items'][0]['status'] == 'matched'
         assert rep['items'][1]['status'] == 'miss'
 
 
@@ -156,12 +157,26 @@ def test_rerunning_same_plan_does_not_duplicate_annotations():
         pdf, r1 = annotate(tmp, TWO_PAGES, plan, '--json')
         assert r1.returncode == 0, r1.stderr
         rep1 = json.loads(r1.stdout)
-        assert rep1['written_annotations'] == 2 and rep1['matched'] == 1, rep1
+        assert rep1['written_annotations'] == 1 and rep1['matched'] == 1, rep1
         r2 = run('annotate_pdf.py', pdf, Path(tmp) / 'plan.json', '--json')
         assert r2.returncode == 0, r2.stderr
         rep2 = json.loads(r2.stdout)
         assert rep2['written_annotations'] == 0 and rep2['duplicate'] == 1, rep2
-        assert len(annots(pdf)) == 2
+        assert len(annots(pdf)) == 1
+
+
+def test_note_style_icon_writes_only_text_annotations():
+    plan = [{'page': 1, 'phrase': 'states the claim', 'note': '[人话] 只放便签'}]
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf, r1 = annotate(tmp, TWO_PAGES, plan, '--note-style', 'icon', '--json')
+        assert r1.returncode == 0, r1.stderr
+        rep1 = json.loads(r1.stdout)
+        assert rep1['written_annotations'] == 1 and rep1['note_style'] == 'icon', rep1
+        assert [kind for _, kind, _, _ in annots(pdf)] == ['Text']
+        r2 = run('annotate_pdf.py', pdf, Path(tmp) / 'plan.json', '--note-style', 'icon', '--json')
+        assert r2.returncode == 0, r2.stderr
+        rep2 = json.loads(r2.stdout)
+        assert rep2['written_annotations'] == 0 and rep2['duplicate'] == 1, rep2
 
 
 def test_limit_zero_and_non_int_limit_are_skipped_without_crashing():
@@ -246,16 +261,25 @@ def test_wrapped_sentence_is_one_highlight_at_any_leading():
 
 def test_readme_demo_writes_twelve_annotations_and_keeps_a_backup():
     with tempfile.TemporaryDirectory() as tmp:
-        pdf = Path(tmp) / 'demo.pdf'
-        shutil.copy(DEMO / 'sample-paper.pdf', pdf)
-        r = run('annotate_pdf.py', pdf, DEMO / 'sample-highlights.json', '--backup')
+        pdf_default = Path(tmp) / 'demo-default.pdf'
+        shutil.copy(DEMO / 'sample-paper.pdf', pdf_default)
+        r_def = run('annotate_pdf.py', pdf_default, DEMO / 'sample-highlights.json', '--backup')
+        assert r_def.returncode == 0, r_def.stderr
+        assert r_def.stdout.strip() == '6', r_def.stdout
+        assert r_def.stderr == '', r_def.stderr
+        assert [kind for _, kind, _, _ in annots(pdf_default)].count('Highlight') == 6
+        assert [kind for _, kind, _, _ in annots(pdf_default)].count('Text') == 0
+        backup = Path(str(pdf_default) + '.bak-paper-coach')
+        assert backup.read_bytes() == (DEMO / 'sample-paper.pdf').read_bytes()
+
+        pdf_both = Path(tmp) / 'demo-both.pdf'
+        shutil.copy(DEMO / 'sample-paper.pdf', pdf_both)
+        r = run('annotate_pdf.py', pdf_both, DEMO / 'sample-highlights.json', '--note-style', 'both', '--backup')
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip() == '12', r.stdout
         assert r.stderr == '', r.stderr  # no unmatched phrase, no import warning
-        kinds = [kind for _, kind, _, _ in annots(pdf)]
+        kinds = [kind for _, kind, _, _ in annots(pdf_both)]
         assert (kinds.count('Highlight'), kinds.count('Text')) == (6, 6), kinds
-        backup = Path(str(pdf) + '.bak-paper-coach')
-        assert backup.read_bytes() == (DEMO / 'sample-paper.pdf').read_bytes()
 
 
 def test_backup_keeps_the_state_before_the_first_run():
