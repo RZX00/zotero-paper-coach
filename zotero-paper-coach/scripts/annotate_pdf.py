@@ -22,6 +22,7 @@ Implementation note:
   where possible, instead of one annotation per line fragment.
 """
 import argparse
+import difflib
 import json
 import os
 import re
@@ -47,6 +48,15 @@ COLORS = {
 }
 
 
+HYPHEN_LINE_END = {'-', '\u00ad', '\u2010', '\u2011'}
+
+
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def normalize_phrase(text):
     return ' '.join((text or '').split())
 
@@ -59,9 +69,24 @@ def dehyphenate(text):
 
 def fold(text):
     # NFKC turns ligature characters (ﬁ ﬂ ﬀ ﬃ ﬄ) and no-break spaces into plain
-    # letters and spaces; the soft hyphen and U+2010/2011 are not letters, so map
-    # them to '-' by hand.
-    return re.sub('[\u00ad\u2010\u2011]', '-', unicodedata.normalize('NFKC', text))
+    # letters and spaces; normalize dash/minus variants and curly quotes too.
+    s = unicodedata.normalize('NFKC', text)
+    s = re.sub('[\u00ad\u2010\u2011\u2012\u2013\u2014\u2015\u2212]', '-', s)
+    s = re.sub('[\u2018-\u201b]', "'", s)
+    s = re.sub('[\u201c-\u201f]', '"', s)
+    return s
+
+
+def _is_cjk(ch):
+    code = ord(ch)
+    return (
+        0x3000 <= code <= 0x30FF
+        or 0x3400 <= code <= 0x4DBF
+        or 0x4E00 <= code <= 0x9FFF
+        or 0xAC00 <= code <= 0xD7AF
+        or 0xF900 <= code <= 0xFAFF
+        or 0xFF00 <= code <= 0xFFEF
+    )
 
 
 def page_lines(page):
@@ -89,7 +114,7 @@ def folded_stream(lines):
     for n, chars in enumerate(lines):
         last = max((i for i, (c, _) in enumerate(chars) if c.strip()), default=-1)
         following = next((c for c, _ in lines[n + 1] if c.strip()), '') if n + 1 < len(lines) else ''
-        joins = (last > 0 and fold(chars[last][0]) == '-' and chars[last - 1][0].isalnum()
+        joins = (last > 0 and chars[last][0] in HYPHEN_LINE_END and chars[last - 1][0].isalnum()
                  and following.isalnum())
         for i, (c, _) in enumerate(chars):
             if joins and i >= last:
@@ -104,16 +129,26 @@ def folded_stream(lines):
 
 
 def phrase_regex(phrase):
-    """Regex for a phrase against the folded page text: a hyphen is optional, and the
-    whitespace after it too (a line-end hyphen leaves no space behind)."""
+    """Regex for a phrase against the folded page text: hyphens are optional (with
+    optional trailing space for line-end hyphenation), and whitespace around CJK
+    characters is optional so wrapped Chinese sentences still match."""
+    norm = ' '.join(fold(phrase).split())
     parts, after_hyphen = [], False
-    for ch in ' '.join(fold(phrase).split()):
+    for idx, ch in enumerate(norm):
+        prev_ch = norm[idx - 1] if idx > 0 else ''
+        next_ch = norm[idx + 1] if idx + 1 < len(norm) else ''
         if ch == ' ':
-            parts.append(r'\s*' if after_hyphen else r'\s+')
-        elif ch == '-':
-            parts.append('-?')
+            if after_hyphen or (prev_ch and _is_cjk(prev_ch)) or (next_ch and _is_cjk(next_ch)):
+                parts.append(r'\s*')
+            else:
+                parts.append(r'\s+')
         else:
-            parts.append(re.escape(ch))
+            if prev_ch and prev_ch not in (' ', '-') and (_is_cjk(prev_ch) or _is_cjk(ch)):
+                parts.append(r'\s*')
+            if ch == '-':
+                parts.append('-?')
+            else:
+                parts.append(re.escape(ch))
         after_hyphen = ch == '-'
     return ''.join(parts)
 
@@ -158,6 +193,20 @@ def union_rect(hits):
     return out
 
 
+def coverage_ratio(page, group, phrase):
+    """Compare text under the highlight rects against the target phrase."""
+    got_raw = ' '.join(page.get_textbox(rect_of(g)) for g in group).strip()
+    want = re.sub(r'[\s\-]+', '', fold(phrase).lower())
+    got = re.sub(r'[\s\-]+', '', fold(got_raw).lower())
+    if not want or want in got:
+        return 1.0, got_raw
+    matched = sum(
+        block.size
+        for block in difflib.SequenceMatcher(None, want, got, autojunk=False).get_matching_blocks()
+    )
+    return matched / len(want), got_raw
+
+
 def is_whole_phrase(page, hit, phrase):
     """True when one search hit already covers the whole phrase, so it is an
     occurrence of its own and not a line fragment of a wrapped match."""
@@ -193,8 +242,12 @@ def group_wrapped_hits(hits, page=None, phrase=''):
         # Search rects span the font's full ascent and descent, so on tightly set text the
         # next line's rect starts a little above the previous one's bottom edge.
         wrapped_next_line = (not same_line) and -0.5 * max(prev_h, curr_h) <= vertical_gap <= max(prev_h, curr_h) * 1.5
+        same_line_next = (
+            same_line
+            and -0.25 * max(prev_h, curr_h) <= (rect.x0 - prev_rect.x1) <= max(prev_h, curr_h) * 3.0
+        )
 
-        if wrapped_next_line and not prev_whole and not this_whole:
+        if (wrapped_next_line or same_line_next) and not prev_whole and not this_whole:
             groups[-1].append(hit)
         else:
             groups.append([hit])
@@ -221,6 +274,7 @@ def save(doc, path):
 
 
 def main():
+    _configure_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument('pdf')
     ap.add_argument('plan_json')
@@ -256,22 +310,35 @@ def main():
         color = COLORS.get(item.get('color', 'yellow'), COLORS['yellow'])
         note = item.get('note', '')
         limit = int(item.get('limit', 1))
-        hits = page.search_for(phrase, quads=True)
-        groups = group_wrapped_hits(hits, page, phrase)
+        groups = find_folded_matches(page, phrase)
+        matcher = 'folded' if groups else None
+        if not groups:
+            hits = page.search_for(phrase, quads=True)
+            groups = group_wrapped_hits(hits, page, phrase)
+            if groups:
+                matcher = 'search_for'
         if not groups and raw_phrase != phrase:
             hits = page.search_for(raw_phrase, quads=True)
             groups = group_wrapped_hits(hits, page, phrase)
+            if groups:
+                matcher = 'search_for'
         if not groups and dehyphenate(phrase) != phrase:
             hits = page.search_for(dehyphenate(phrase), quads=True)
             groups = group_wrapped_hits(hits, page, dehyphenate(phrase))
-        if not groups:
-            groups = find_folded_matches(page, phrase)
+            if groups:
+                matcher = 'search_for'
         if not groups:
             print(f"[warn] no match on page {page_no} for phrase: {raw_phrase[:80]!r}", file=sys.stderr)
             continue
 
         count = 0
         for group in groups:
+            cov, _ = coverage_ratio(page, group, phrase)
+            if cov < 0.90:
+                print(
+                    f"[warn] [partial] page {page_no} coverage {cov:.0%} for phrase: {raw_phrase[:80]!r}",
+                    file=sys.stderr,
+                )
             annot_target = group[0] if len(group) == 1 else group
             a = page.add_highlight_annot(annot_target)
             a.set_colors(stroke=color)

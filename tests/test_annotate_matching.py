@@ -134,6 +134,101 @@ def test_ligature_and_line_break_in_one_phrase():
     ])
 
 
+def run_custom_plan(build_fn, phrase, limit=1):
+    """Annotate a custom fixture PDF; return (count printed, stderr, highlights, texts)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / 'paper.pdf'
+        plan = Path(tmp) / 'plan.json'
+        doc = fitz.open()
+        build_fn(doc)
+        doc.save(pdf)
+        doc.close()
+        plan.write_text(json.dumps([{'page': 1, 'phrase': phrase, 'note': 'n', 'limit': limit}], ensure_ascii=False),
+                        encoding='utf-8')
+        r = subprocess.run([sys.executable, '-I', str(SCRIPT), str(pdf), str(plan)],
+                           capture_output=True, text=True, encoding='utf-8')
+        assert r.returncode == 0, r.stderr
+        doc = fitz.open(pdf)
+        try:
+            page = doc[0]
+            highlights = [a for a in page.annots() if a.type[0] == fitz.PDF_ANNOT_HIGHLIGHT]
+            quads = [fitz.Quad(a.vertices[i:i + 4]).rect for a in highlights
+                     for i in range(0, len(a.vertices), 4)]
+            texts = [' '.join(page.get_textbox(q).split()) for q in quads]
+        finally:
+            doc.close()
+        return int(r.stdout.strip()), r.stderr, len(highlights), quads, texts
+
+
+def test_same_line_font_switch_is_not_truncated():
+    def build(doc):
+        p = doc.new_page()
+        p.insert_text((72, 100), 'Our method ', fontname='tiro', fontsize=11)
+        p.insert_text((130, 100), 'ReAct', fontname='cour', fontsize=11)
+        p.insert_text((170, 100), ' outperforms CoT on benchmarks.', fontname='tiro', fontsize=11)
+
+    count, err, n_highlights, _, texts = run_custom_plan(build, 'Our method ReAct outperforms CoT on benchmarks.')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert err == '', err
+    joined = ' '.join(texts)
+    for token in ('Our method', 'ReAct', 'outperforms CoT on benchmarks.'):
+        assert token in joined, texts
+
+
+def test_cross_column_wrap_is_one_highlight():
+    def build(doc):
+        p = doc.new_page(width=612, height=792)
+        p.insert_text((72, 720), 'We show that interleaved reasoning and', fontsize=11)
+        p.insert_text((320, 72), 'acting improves decision accuracy significantly.', fontsize=11)
+
+    count, err, n_highlights, quads, texts = run_custom_plan(
+        build, 'We show that interleaved reasoning and acting improves decision accuracy'
+    )
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert len(quads) == 2, quads
+    assert err == '', err
+    joined = ' '.join(texts)
+    assert 'interleaved reasoning and' in joined and 'acting improves decision accuracy' in joined, texts
+
+
+def test_curly_quotes_match_straight_quotes():
+    def build(doc):
+        p = doc.new_page()
+        p.insert_font(fontname='F0', fontbuffer=fitz.Font('cjk').buffer)
+        p.insert_text((72, 100), 'This synergy between \u201cacting\u201d and \u2018reasoning\u2019 works.', fontname='F0', fontsize=11)
+
+    count, err, n_highlights, _, _ = run_custom_plan(build, 'This synergy between "acting" and \'reasoning\' works.')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert err == '', err
+
+
+def test_endash_emdash_and_minus_match_ascii_hyphen():
+    def build(doc):
+        p = doc.new_page()
+        p.insert_font(fontname='F0', fontbuffer=fitz.Font('helv').buffer)
+        p.insert_text((72, 100), 'Success improves by 10\u201334% in A\u2014B with \u22120.5 loss.', fontname='F0', fontsize=11)
+
+    count, err, n_highlights, _, _ = run_custom_plan(build, 'Success improves by 10-34% in A-B with -0.5 loss.')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert err == '', err
+
+
+def test_cjk_wrapped_across_lines_matches():
+    def build(doc):
+        p = doc.new_page()
+        p.insert_font(fontname='F0', fontbuffer=fitz.Font('cjk').buffer)
+        p.insert_text((72, 100), '本文提出一种将推理轨迹与任务动作', fontname='F0', fontsize=11)
+        p.insert_text((72, 118), '交替结合的新型提示框架。', fontname='F0', fontsize=11)
+
+    count, err, n_highlights, quads, texts = run_custom_plan(
+        build, '本文提出一种将推理轨迹与任务动作交替结合的新型提示框架。'
+    )
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert len(quads) == 2, quads
+    assert err == '', err
+    assert '本文提出一种将推理轨迹与任务动作' in ''.join(texts) and '交替结合的新型提示框架。' in ''.join(texts), texts
+
+
 def test_text_not_on_page_is_still_reported():
     count, err, n_highlights, _ = run_plan('this sentence is nowhere on the page')
     assert (count, n_highlights) == (0, 0)
