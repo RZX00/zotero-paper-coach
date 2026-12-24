@@ -347,6 +347,35 @@ def test_extract_writes_one_utf8_entry_per_page():
         assert 'first page' in pages[0]['text'] and 'last page' in pages[1]['text']
 
 
+def test_extract_summary_and_pages_subset():
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / 'paper.pdf'
+        doc = fitz.open()
+        p1 = doc.new_page()
+        for k in range(5):
+            p1.insert_text((72, 100 + 18 * k), 'Real content line with enough words to count as text.', fontsize=11)
+        a = p1.add_highlight_annot(p1.search_for('Real content')[0])
+        a.set_info(title='Zotero Paper Coach', content='note')
+        a.update()
+        doc.new_page()  # blank / low-text page
+        doc.set_toc([[1, 'Intro', 1], [1, 'Blank', 2]])
+        doc.save(pdf)
+        doc.close()
+
+        rs = run('extract_pdf_outline.py', pdf, '--summary')
+        assert rs.returncode == 0, rs.stderr
+        s = json.loads(rs.stdout)
+        assert s['page_count'] == 2 and s['likely_scanned'] is True, s
+        assert s['low_text_pages'] == [2], s
+        assert s['existing_annotations'] == {'total': 1, 'coach': 1, 'other': 0}, s
+        assert len(s['toc']) == 2 and s['toc'][0]['title'] == 'Intro', s
+
+        rp = run('extract_pdf_outline.py', pdf, '--pages', '2')
+        assert rp.returncode == 0, rp.stderr
+        subset = json.loads(rp.stdout)
+        assert [p['page'] for p in subset] == [2], subset
+
+
 def test_scripts_import_without_a_deprecation_warning():
     with tempfile.TemporaryDirectory() as tmp:
         pdf = Path(tmp) / 'paper.pdf'

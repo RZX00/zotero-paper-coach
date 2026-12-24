@@ -307,16 +307,23 @@ Weaknesses:
 
 ### Backend B: zotero-native
 
-Future-facing only unless a local bridge or plugin exists.
+Status (verified against Zotero 11.0 `server_localAPI.js` source, 2026-12):
 
-Strengths:
+- Zotero 11 exposes `POST /api/local/authorize` (interactive user consent dialog) and write methods (`POST`, `PUT`, `PATCH`, `DELETE`) on `/api/users/<id>/items`.
+- It is disabled by default behind an approval prompt, and EPUB CFI positioning for native annotations has not yet been tested end-to-end.
+- Therefore, the stable zero-config default remains:
+  - **PDF**: embedded PDF write-back (`annotate_pdf.py --note-style highlight`)
+  - **EPUB**: inline `<aside class="zpc-note" data-zpc="true">` callout boxes in a new `.annotated.epub` (`annotate_epub.py`)
+  - **Read-back**: strictly read-only SQLite snapshot (`zotero_read.py`)
+  - **Import**: local Connector API (`import_pdf_to_zotero.py`)
 
-- closer to Zotero's native annotation ecosystem
-- could integrate more directly with notes and library metadata
+Strengths (when implemented and opted into):
+
+- native Zotero database annotation entities for PDF, EPUB, and snapshots
 
 Weaknesses:
 
-- should not be claimed without real implementation
+- requires explicit user approval of a Local API key; not usable in zero-config headless runs
 
 ## Confidence and downgrade policy
 

@@ -18,8 +18,9 @@ Install the `zotero-paper-coach` skill folder from the GitHub repo that hosts th
 
 The repository contains:
 
-- `zotero-paper-coach/` — the skill folder to install (`SKILL.md`, `DESIGN.md`, `references/`, `scripts/`)
+- `zotero-paper-coach/` — the skill folder to install (`SKILL.md`, `references/`, `scripts/`)
 - `docs/install.md` — this guide
+- `docs/DESIGN.md` — design notes (optional, not required at runtime)
 
 ### Boundaries
 
@@ -35,7 +36,9 @@ Use the directory your own agent loads skills from:
 | Agent | Personal install (all projects) | Project install (current repo only) |
 |---|---|---|
 | Claude Code | `~/.claude/skills/zotero-paper-coach/` | `<project>/.claude/skills/zotero-paper-coach/` |
-| Codex and other agents that read `~/.agents/skills` | `~/.agents/skills/zotero-paper-coach/` | `<project>/.agents/skills/zotero-paper-coach/` |
+| Codex, Antigravity, and other agents that read `~/.agents/skills` | `~/.agents/skills/zotero-paper-coach/` | `<project>/.agents/skills/zotero-paper-coach/` |
+
+On WSL2: PDF annotation scripts run fine inside WSL, but `import_pdf_to_zotero.py` must be run with Windows Python (e.g. `py.exe`) because Zotero's connector binds to Windows `127.0.0.1:23119`.
 
 If your agent is not listed, use the skills directory documented by that agent. If you cannot determine it, ask the user. Default to the personal install unless the user asks for a project install.
 

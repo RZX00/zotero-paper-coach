@@ -29,6 +29,12 @@ jobs:
         run: uv run --no-project --with "${{ matrix.pymupdf }}" python tests/test_annotate_matching.py
       - name: Scripts
         run: uv run --no-project --with "${{ matrix.pymupdf }}" python tests/test_scripts.py
+      - name: Ingest HTML/Markdown to PDF
+        run: uv run --no-project --with "${{ matrix.pymupdf }}" python tests/test_ingest_to_pdf.py
+      - name: EPUB inline annotations
+        run: uv run --no-project python tests/test_annotate_epub.py
+      - name: Zotero read-only locator
+        run: uv run --no-project python tests/test_zotero_read.py
       - name: Zotero import
         run: uv run --no-project python tests/test_import_zotero.py
 
