@@ -29,6 +29,8 @@ jobs:
         run: uv run --no-project --with "${{ matrix.pymupdf }}" python tests/test_annotate_matching.py
       - name: Scripts
         run: uv run --no-project --with "${{ matrix.pymupdf }}" python tests/test_scripts.py
+      - name: Zotero import
+        run: uv run --no-project python tests/test_import_zotero.py
 
   package:
     runs-on: ubuntu-latest
