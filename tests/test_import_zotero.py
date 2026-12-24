@@ -49,14 +49,26 @@ def start_mock_connector(state):
             length = int(self.headers.get('Content-Length', '0'))
             body = self.rfile.read(length) if length else b''
             if self.path == '/connector/getSelectedCollection':
-                self._send_json(200, {
+                payload = {
+                    'libraryID': state.get('library_id', 1),
                     'libraryName': state.get('library_name', 'My Library'),
+                    'id': state.get('selected_collection_id', None),
                     'name': state.get('target_name', 'Inbox'),
-                })
+                    'targets': state.get('targets', [
+                        {'id': 'L1', 'name': 'My Library', 'level': 0},
+                        {'id': 'C5', 'name': 'Reading List', 'level': 1},
+                    ]),
+                }
+                self._send_json(200, payload)
+                return
+            if self.path == '/connector/updateSession':
+                state.setdefault('session_updates', []).append(json.loads(body.decode('utf-8')))
+                self._send_json(200, {})
                 return
             if self.path == '/connector/saveStandaloneAttachment':
                 state['requests'].append({
                     'meta_raw': self.headers.get('X-Metadata', ''),
+                    'content_type': self.headers.get('Content-Type', ''),
                     'body_len': len(body),
                     'body_sha256': hashlib.sha256(body).hexdigest(),
                 })
@@ -76,7 +88,8 @@ def start_mock_connector(state):
                 if state.get('write_storage_key') and post_status < 400:
                     dest = state['storage_root'] / state['write_storage_key']
                     dest.mkdir(parents=True, exist_ok=True)
-                    (dest / 'imported.pdf').write_bytes(body)
+                    ext = state.get('write_storage_ext', '.pdf')
+                    (dest / f'imported{ext}').write_bytes(body)
                 try:
                     self._send_json(post_status, state.get('post_body', {'canRecognize': True}))
                 except OSError:
@@ -269,6 +282,169 @@ def test_import_5xx_with_truncated_body_still_reports_imported_unknown():
         assert data['ok'] is False and data['imported'] == 'unknown', data
         assert data.get('status') == 502, data
         assert 'check Zotero before retrying' in data.get('warning', ''), data
+
+
+def test_import_epub_with_collection_and_tags():
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp) / 'zotero'
+        epub = Path(tmp) / 'book.epub'
+        epub.write_bytes(b'PK\x03\x04fake-epub-content')
+        state = {
+            'requests': [],
+            'storage_root': data_dir / 'storage',
+            'write_storage_key': 'EPUBKEY1',
+            'write_storage_ext': '.epub',
+        }
+        server, base_url = start_mock_connector(state)
+        try:
+            r = run_import(
+                epub,
+                '--title', 'Test Book',
+                '--collection', 'Reading List',
+                '--tags', 'paper-coach 预标注',
+                '--json',
+                '--data-dir', data_dir,
+                '--connector-url', base_url,
+                '--lookup-timeout', '2',
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert r.returncode == 0, r.stderr.decode('utf-8', 'replace')
+        data = json.loads(r.stdout.decode('utf-8'))
+        assert data['ok'] is True and data['attachmentKey'] == 'EPUBKEY1', data
+        assert data['contentType'] == 'application/epub+zip', data
+        assert data['openURI'] == 'zotero://select/library/items/EPUBKEY1', data
+        assert state['requests'][0]['content_type'] == 'application/epub+zip'
+        updates = state.get('session_updates', [])
+        assert len(updates) == 2, updates
+        assert updates[0]['target'] == 'C5' and updates[0]['tags'] == 'paper-coach 预标注', updates
+
+
+def test_tags_without_collection_preserves_selected_collection():
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp) / 'zotero'
+        pdf = Path(tmp) / 'paper.pdf'
+        make_fake_pdf(pdf)
+        state = {
+            'requests': [],
+            'storage_root': data_dir / 'storage',
+            'write_storage_key': 'KEEPCOLL',
+            'selected_collection_id': 5,
+            'target_name': 'Reading List',
+        }
+        server, base_url = start_mock_connector(state)
+        try:
+            r = run_import(
+                pdf,
+                '--tags', 'paper-coach',
+                '--json',
+                '--data-dir', data_dir,
+                '--connector-url', base_url,
+                '--lookup-timeout', '2',
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert r.returncode == 0, r.stderr.decode('utf-8', 'replace')
+        updates = state.get('session_updates', [])
+        assert len(updates) == 2, updates
+        assert updates[0]['target'] == 'C5' and updates[0]['tags'] == 'paper-coach', updates
+
+
+def test_group_library_uses_legacy_uri_and_tracks_target_library():
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp) / 'zotero'
+        pdf = Path(tmp) / 'group.pdf'
+        make_fake_pdf(pdf)
+        epub = Path(tmp) / 'group.epub'
+        epub.write_bytes(b'PK\x03\x04group-epub')
+        targets = [
+            {'id': 'L1', 'name': 'My Library', 'level': 0},
+            {'id': 'C5', 'name': 'Personal', 'level': 1},
+            {'id': 'L2', 'name': 'Lab Group', 'level': 0},
+            {'id': 'C9', 'name': 'Group Col', 'level': 1},
+        ]
+
+        # PDF in group collection selected from personal library default
+        state_pdf = {
+            'requests': [],
+            'storage_root': data_dir / 'storage',
+            'write_storage_key': 'GRPPDF01',
+            'library_id': 1,
+            'targets': targets,
+        }
+        server, base_url = start_mock_connector(state_pdf)
+        try:
+            rp = run_import(
+                pdf, '--collection', 'Group Col', '--json',
+                '--data-dir', data_dir, '--connector-url', base_url, '--lookup-timeout', '2',
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert rp.returncode == 0, rp.stderr.decode('utf-8', 'replace')
+        dp = json.loads(rp.stdout.decode('utf-8'))
+        assert dp['openURI'] == 'zotero://open-pdf/2_GRPPDF01/1', dp
+
+        # EPUB in group library
+        state_epub = {
+            'requests': [],
+            'storage_root': data_dir / 'storage',
+            'write_storage_key': 'GRPEPUB1',
+            'write_storage_ext': '.epub',
+            'library_id': 2,
+            'targets': targets,
+        }
+        server, base_url = start_mock_connector(state_epub)
+        try:
+            re_ = run_import(
+                epub, '--json',
+                '--data-dir', data_dir, '--connector-url', base_url, '--lookup-timeout', '2',
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+        assert re_.returncode == 0, re_.stderr.decode('utf-8', 'replace')
+        de = json.loads(re_.stdout.decode('utf-8'))
+        assert de['openURI'] == 'zotero://select/items/2_GRPEPUB1', de
+
+
+def test_detect_zotero_data_dir_respects_use_data_dir():
+    import importlib.util
+    from unittest import mock
+
+    spec = importlib.util.spec_from_file_location('import_pdf_to_zotero', SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tdir = Path(tmp)
+        custom = tdir / 'custom_zotero'
+        custom.mkdir()
+        prof = tdir / 'Zotero' / 'Zotero' / 'Profiles' / 'abc.default'
+        prof.mkdir(parents=True)
+        prefs = prof / 'prefs.js'
+        escaped = json.dumps(str(custom))
+
+        env = {'APPDATA': str(tdir)}
+        with mock.patch.object(mod.sys, 'platform', 'win32'), mock.patch.dict(mod.os.environ, env, clear=False):
+            prefs.write_text(f'user_pref("extensions.zotero.dataDir", {escaped});\n', encoding='utf-8')
+            assert mod.detect_zotero_data_dir() == (Path.home() / 'Zotero').resolve()
+
+            prefs.write_text(
+                f'user_pref("extensions.zotero.useDataDir", false);\nuser_pref("extensions.zotero.dataDir", {escaped});\n',
+                encoding='utf-8',
+            )
+            assert mod.detect_zotero_data_dir() == (Path.home() / 'Zotero').resolve()
+
+            prefs.write_text(
+                f'user_pref("extensions.zotero.useDataDir", true);\nuser_pref("extensions.zotero.dataDir", {escaped});\n',
+                encoding='utf-8',
+            )
+            assert mod.detect_zotero_data_dir() == custom.resolve()
 
 
 def test_ping_failure_reports_imported_false():
