@@ -20,7 +20,14 @@ except ImportError:
 DEFAULT_PREFIXES = ['Zotero Paper Coach', 'OpenClaw']
 
 
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def main():
+    _configure_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument('pdf')
     ap.add_argument('--title-prefix', action='append',
@@ -35,12 +42,16 @@ def main():
     if not args.all and any(not p for p in prefixes):
         sys.exit('[error] empty --title-prefix would remove every annotation; use --all if that is intended')
 
+    try:
+        doc = fitz.open(args.pdf)
+    except Exception as e:
+        sys.exit(f'[error] cannot open PDF {args.pdf}: {e}')
+
     if args.backup:
         bak = args.pdf + '.bak-paper-coach'
         if not os.path.exists(bak):
             shutil.copy2(args.pdf, bak)
 
-    doc = fitz.open(args.pdf)
     removed = 0
     for page in doc:
         for a in list(page.annots()):
@@ -53,14 +64,28 @@ def main():
         doc.close()
     except Exception:
         tmp = args.pdf + '.tmp.pdf'
-        doc.save(tmp)
+        try:
+            doc.save(tmp)
+        except Exception as e:
+            try:
+                doc.close()
+            except Exception:
+                pass
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            sys.exit(f'[error] failed to save {args.pdf}: {e}')
         doc.close()
         try:
             os.replace(tmp, args.pdf)
         except PermissionError:
             # Windows readers often lock the open PDF; leave the original untouched.
-            os.remove(tmp)
+            if os.path.exists(tmp):
+                os.remove(tmp)
             sys.exit(f'[error] {args.pdf} is locked by another program. Close it in your PDF reader or Zotero, then run again.')
+        except Exception as e:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            sys.exit(f'[error] failed to replace {args.pdf}: {e}')
     print(removed)
 
 

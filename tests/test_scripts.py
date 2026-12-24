@@ -86,13 +86,122 @@ def test_page_past_the_end_is_skipped_and_the_rest_is_still_written():
         assert [a[0] for a in annots(pdf)] == [2]
 
 
-def test_plan_object_instead_of_flat_list_is_rejected_before_touching_the_pdf():
+def test_v2_plan_object_is_accepted_directly():
+    plan = {
+        'version': '2.0',
+        'items': [
+            {
+                'item_id': 'a1',
+                'page': 1,
+                'anchor_text': 'states the claim',
+                'color': 'yellow',
+                'note_label': '[主张]',
+                'note_content': '核心句',
+            }
+        ],
+    }
     with tempfile.TemporaryDirectory() as tmp:
-        pdf, r = annotate(tmp, TWO_PAGES, {'version': '2.0', 'items': []}, '--backup')
+        pdf, r = annotate(tmp, TWO_PAGES, plan, '--backup')
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == '2', (r.stdout, r.stderr)
+        doc = fitz.open(pdf)
+        try:
+            page = doc[0]
+            page_annots = list(page.annots())
+            kinds = [a.type[1] for a in page_annots]
+            contents = [a.info.get('content', '') for a in page_annots]
+        finally:
+            doc.close()
+        assert kinds.count('Highlight') == 1 and kinds.count('Text') == 1, kinds
+        assert all(c == '[主张] 核心句' for c in contents), contents
+
+
+def test_invalid_plan_shape_is_rejected_before_backup_or_touching_pdf():
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf, r = annotate(tmp, TWO_PAGES, {'version': '2.0'}, '--backup')
         assert r.returncode != 0
         assert '[error] the plan file must be a JSON list' in r.stderr, r.stderr
         assert 'Traceback' not in r.stderr, r.stderr
         assert annots(pdf) == []
+        assert not Path(str(pdf) + '.bak-paper-coach').exists()
+
+
+def test_dry_run_and_report_do_not_modify_pdf_or_create_backup():
+    plan = [
+        {'page': 1, 'phrase': 'states the claim', 'note': '[主张] 第一页'},
+        {'page': 1, 'phrase': 'not present anywhere'},
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / 'paper.pdf'
+        plan_path = Path(tmp) / 'plan.json'
+        report_path = Path(tmp) / 'report.json'
+        make_pdf(pdf, TWO_PAGES)
+        original = pdf.read_bytes()
+        plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding='utf-8')
+        r = run('annotate_pdf.py', pdf, plan_path, '--backup', '--dry-run', '--report', report_path)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip() == '0', r.stdout
+        assert pdf.read_bytes() == original
+        assert not Path(str(pdf) + '.bak-paper-coach').exists()
+        rep = json.loads(report_path.read_text(encoding='utf-8'))
+        assert rep['dry_run'] is True
+        assert (rep['matched'], rep['missed'], rep['written_annotations']) == (1, 1, 0), rep
+        assert rep['items'][0]['would_write'] == 2 and rep['items'][0]['status'] == 'matched'
+        assert rep['items'][1]['status'] == 'miss'
+
+
+def test_rerunning_same_plan_does_not_duplicate_annotations():
+    plan = [{'page': 1, 'phrase': 'states the claim', 'note': '[主张] 去重测试'}]
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf, r1 = annotate(tmp, TWO_PAGES, plan, '--json')
+        assert r1.returncode == 0, r1.stderr
+        rep1 = json.loads(r1.stdout)
+        assert rep1['written_annotations'] == 2 and rep1['matched'] == 1, rep1
+        r2 = run('annotate_pdf.py', pdf, Path(tmp) / 'plan.json', '--json')
+        assert r2.returncode == 0, r2.stderr
+        rep2 = json.loads(r2.stdout)
+        assert rep2['written_annotations'] == 0 and rep2['duplicate'] == 1, rep2
+        assert len(annots(pdf)) == 2
+
+
+def test_limit_zero_and_non_int_limit_are_skipped_without_crashing():
+    plan = [
+        {'page': 1, 'phrase': 'states the claim', 'limit': 0},
+        {'page': 1, 'phrase': 'states the claim', 'limit': 'all'},
+        {'page': 2, 'phrase': 'states the claim', 'limit': True},
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf, r = annotate(tmp, TWO_PAGES, plan, '--json')
+        assert r.returncode == 0, r.stderr
+        assert 'Traceback' not in r.stderr, r.stderr
+        rep = json.loads(r.stdout)
+        assert rep['skipped'] == 3 and rep['written_annotations'] == 0, rep
+        assert annots(pdf) == []
+
+
+def test_strict_mode_exits_nonzero_on_miss():
+    plan = [{'page': 1, 'phrase': 'missing sentence'}]
+    with tempfile.TemporaryDirectory() as tmp:
+        _, r = annotate(tmp, TWO_PAGES, plan, '--strict', '--json')
+        assert r.returncode == 1, (r.returncode, r.stderr)
+        rep = json.loads(r.stdout)
+        assert rep['missed'] == 1, rep
+
+
+def test_windows_stderr_utf8_with_cjk_warning():
+    plan = [{'page': 1, 'phrase': '不存在的中文句子'}]
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / 'paper.pdf'
+        plan_path = Path(tmp) / 'plan.json'
+        make_pdf(pdf, TWO_PAGES)
+        plan_path.write_text(json.dumps(plan, ensure_ascii=False), encoding='utf-8')
+        r = subprocess.run(
+            [sys.executable, '-I', str(SCRIPTS / 'annotate_pdf.py'), str(pdf), str(plan_path)],
+            capture_output=True,
+        )
+        assert r.returncode == 0
+        stderr_text = r.stderr.decode('utf-8')
+        assert '不存在的中文句子' in stderr_text, stderr_text
 
 
 # The same word on three consecutive lines: three occurrences, not one wrapped match.

@@ -244,15 +244,7 @@ Other rewrite modes: `append` skips step 2. `wipe-all` runs step 2 with `--all` 
 
 Backups: `--backup` copies the original to `paper.pdf.bak-paper-coach` only if that file does not exist yet, so the backup always holds the state before the first run of this skill.
 
-`annotate_pdf.py` takes a flat JSON list, not the plan object from `references/annotation-plan-schema.md`. Convert each plan item:
-
-| Plan item field | Script input field |
-|---|---|
-| `page` | `page` |
-| `anchor_text` | `phrase` |
-| `color` | `color` |
-| `note_label` + space + `note_content` | `note` |
-| (one occurrence) | `limit`: 1 |
+`annotate_pdf.py` accepts either a flat JSON list OR the v2 annotation plan object (`{"items": [...]}` from `references/annotation-plan-schema.md`) directly — mapping `anchor_text` → `phrase` and joining `note_label` + `note_content` → `note` automatically.
 
 ```json
 [
@@ -260,13 +252,16 @@ Backups: `--backup` copies the original to `paper.pdf.bak-paper-coach` only if t
 ]
 ```
 
-- Copy `phrase` from the extracted text of that page. The script normalizes whitespace, so wrapped lines still match. It also compares ligatures as plain letters (a typeset `ﬁ` matches `fi`) and treats a hyphen as optional, so a phrase may keep its natural spelling `prompt-based` even when the PDF breaks the line after `prompt-`, and `gener- alization` still matches `generalization`.
-- Phrases that still do not match are reported on stderr as `[warn] no match …` and skipped. Check stderr and retry those items with a shorter phrase from the same sentence.
+- Copy `phrase` from the extracted text of that page. Matching uses the character-level folded matcher first (so same-line font switches, footnote superscripts, cross-column wraps, ligatures like `ﬁ`, curly vs straight quotes, dash/minus variants, line-end hyphenation, and wrapped CJK lines all match without truncating the highlight), falling back to PyMuPDF's `search_for` only if needed.
+- Use `--dry-run` and `--report report.json` (or `--json`) to validate and inspect match coverage before writing; `--dry-run` never mutates the PDF or creates a backup. Pass `--strict` to exit non-zero when any item is `miss`, `partial`, `invalid_page`, or `invalid_item`.
+- Re-running the same plan is idempotent: existing highlights written by `Zotero Paper Coach` with the same bounding box and note are skipped and reported as `duplicate`.
+- Coverage below 90% emits `[warn] [partial]`, and multiple matches beyond `limit` emit `[warn] ambiguous`. Phrases that still do not match emit `[warn] no match` and are skipped; retry only the failed items with a shorter phrase.
 - `page` counts from 1. An item whose `page` is not in the PDF is reported on stderr as `[warn] page … is not in this PDF` and skipped; the other items are still written.
-- With `limit` above 1, each occurrence of the phrase gets its own highlight, including occurrences on neighbouring lines.
-- The script prints the number of annotation objects written: one highlight plus one note for each item that has a note.
+- `limit` must be an integer ≥ 1 (`0`, negative, or non-integer values are skipped with a warning). With `limit` above 1, each occurrence of the phrase gets its own highlight, including occurrences on neighbouring lines.
+- Without `--json`, the script prints the number of annotation objects written: one highlight plus one note for each item that has a note.
 - Every annotation is stamped with the author name `Zotero Paper Coach`; that author name is what `remove_coach_annots.py` matches.
 - If the PDF is open in a reader that locks it (common on Windows), the scripts stop with a message asking the user to close the file; retry after they do.
+- `import_pdf_to_zotero.py` bypasses system HTTP(S) proxies for `127.0.0.1:23119`, emits UTF-8 output safely on Windows, and accepts `--data-dir` for custom Zotero data folders. If upload fails after sending with `"imported": "unknown"`, check Zotero before retrying to avoid duplicate imports.
 
 ## Safety and write discipline
 

@@ -261,16 +261,105 @@ def save(doc, path):
         doc.save(path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP)
     except Exception:
         tmp = path + '.tmp.pdf'
-        doc.save(tmp)
+        try:
+            doc.save(tmp)
+        except Exception as e:
+            try:
+                doc.close()
+            except Exception:
+                pass
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            sys.exit(f'[error] failed to save {path}: {e}')
         doc.close()
         try:
             os.replace(tmp, path)
         except PermissionError:
             # Windows readers often lock the open PDF; leave the original untouched.
-            os.remove(tmp)
+            if os.path.exists(tmp):
+                os.remove(tmp)
             sys.exit(f'[error] {path} is locked by another program. Close it in your PDF reader or Zotero, then run again.')
+        except Exception as e:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            sys.exit(f'[error] failed to replace {path}: {e}')
         return False
     return True
+
+
+def load_plan(plan_path):
+    """Load either a flat JSON list or a v2 annotation plan object with an 'items' list."""
+    # utf-8-sig: PowerShell 5.1 writes a BOM with -Encoding utf8
+    try:
+        with open(plan_path, 'r', encoding='utf-8-sig') as f:
+            data = json.load(f)
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError) as e:
+        sys.exit(f'[error] cannot read plan file {plan_path}: {e}')
+
+    if isinstance(data, dict) and isinstance(data.get('items'), list):
+        items = data['items']
+    elif isinstance(data, list):
+        items = data
+    else:
+        sys.exit(
+            '[error] the plan file must be a JSON list of {"page", "phrase", ...} objects '
+            'or a v2 plan object with an "items" list'
+        )
+
+    if not all(isinstance(item, dict) for item in items):
+        sys.exit('[error] every entry in the plan must be a JSON object')
+    return items
+
+
+def _annot_bounds(annot):
+    verts = annot.vertices
+    if verts and len(verts) >= 4:
+        quads = [fitz.Quad(verts[i:i + 4]).rect for i in range(0, len(verts) - (len(verts) % 4), 4)]
+        if quads:
+            return union_rect(quads)
+    return annot.rect
+
+
+def _rects_match(r1, r2, tol=2.0):
+    return (
+        abs(r1.x0 - r2.x0) <= tol
+        and abs(r1.y0 - r2.y0) <= tol
+        and abs(r1.x1 - r2.x1) <= tol
+        and abs(r1.y1 - r2.y1) <= tol
+    )
+
+
+def _existing_coach_highlights(page):
+    existing = []
+    annots = page.annots()
+    if not annots:
+        return existing
+    for a in annots:
+        if a.type[0] != fitz.PDF_ANNOT_HIGHLIGHT:
+            continue
+        info = a.info or {}
+        if info.get('title') == AUTHOR:
+            existing.append((_annot_bounds(a), (info.get('content') or '').strip()))
+    return existing
+
+
+def _is_duplicate_highlight(seen, rect, note_text):
+    norm_note = (note_text or '').strip()
+    for prev_rect, prev_note in seen:
+        if prev_note == norm_note and _rects_match(prev_rect, rect):
+            return True
+    return False
+
+
+def _extract_note(item):
+    if 'note' in item and item.get('note') is not None:
+        return str(item['note'])
+    parts = [
+        item[k].strip()
+        for k in ('note_label', 'note_content')
+        if isinstance(item.get(k), str) and item.get(k).strip()
+    ]
+    return ' '.join(parts)
 
 
 def main():
@@ -279,37 +368,120 @@ def main():
     ap.add_argument('pdf')
     ap.add_argument('plan_json')
     ap.add_argument('--backup', action='store_true')
+    ap.add_argument('--dry-run', action='store_true', help='Validate and match without modifying the PDF or creating a backup')
+    ap.add_argument('--report', help='Write a structured UTF-8 JSON report to this path')
+    ap.add_argument('--json', action='store_true', help='Print the structured JSON report to stdout instead of the integer count')
+    ap.add_argument('--strict', action='store_true', help='Exit with code 1 if any item is missed, partial, or invalid')
     args = ap.parse_args()
 
-    if args.backup:
+    plan = load_plan(args.plan_json)
+
+    try:
+        doc = fitz.open(args.pdf)
+    except Exception as e:
+        sys.exit(f'[error] cannot open PDF {args.pdf}: {e}')
+
+    if args.backup and not args.dry_run:
         # Shared with remove_coach_annots.py: only the first run creates it, so it
         # always holds the PDF as it was before this skill touched it.
         bak = args.pdf + '.bak-paper-coach'
         if not os.path.exists(bak):
             shutil.copy2(args.pdf, bak)
 
-    # utf-8-sig: PowerShell 5.1 writes a BOM with -Encoding utf8
-    with open(args.plan_json, 'r', encoding='utf-8-sig') as f:
-        plan = json.load(f)
-    if not isinstance(plan, list) or not all(isinstance(item, dict) for item in plan):
-        sys.exit('[error] the plan file must be a JSON list of {"page", "phrase", ...} objects; '
-                 'convert the annotation plan object first (see SKILL.md, "annotate_pdf.py takes a flat JSON list")')
-
-    doc = fitz.open(args.pdf)
+    report = {
+        'pdf': args.pdf,
+        'dry_run': args.dry_run,
+        'total_items': len(plan),
+        'matched': 0,
+        'partial': 0,
+        'ambiguous': 0,
+        'duplicate': 0,
+        'missed': 0,
+        'skipped': 0,
+        'written_annotations': 0,
+        'items': [],
+    }
+    seen_by_page = {}
     added = 0
-    for item in plan:
-        raw_phrase = item.get('phrase') or ''
+
+    for idx, item in enumerate(plan, 1):
+        item_id = item.get('item_id')
+        raw_phrase_val = item.get('phrase') if 'phrase' in item else item.get('anchor_text')
+        phrase_preview = raw_phrase_val if isinstance(raw_phrase_val, str) else ''
         page_no = item.get('page')
+
         # bool is an int in Python; a negative or zero index would silently pick a page from the end.
         if isinstance(page_no, bool) or not isinstance(page_no, int) or not 1 <= page_no <= doc.page_count:
-            print(f"[warn] page {page_no!r} is not in this PDF (1-{doc.page_count}); skipped phrase: {raw_phrase[:80]!r}",
+            print(f"[warn] page {page_no!r} is not in this PDF (1-{doc.page_count}); skipped phrase: {phrase_preview[:80]!r}",
                   file=sys.stderr)
+            report['skipped'] += 1
+            report['items'].append({
+                'index': idx,
+                'item_id': item_id,
+                'page': page_no,
+                'phrase': phrase_preview,
+                'status': 'invalid_page',
+                'match_count': 0,
+                'written': 0,
+                'would_write': 0,
+                'coverage': 0.0,
+                'matched_text': '',
+                'matcher': None,
+            })
             continue
+
+        if not isinstance(raw_phrase_val, str) or not normalize_phrase(raw_phrase_val):
+            print(f"[warn] invalid phrase on item {idx} (page {page_no}); skipped", file=sys.stderr)
+            report['skipped'] += 1
+            report['items'].append({
+                'index': idx,
+                'item_id': item_id,
+                'page': page_no,
+                'phrase': phrase_preview,
+                'status': 'invalid_item',
+                'match_count': 0,
+                'written': 0,
+                'would_write': 0,
+                'coverage': 0.0,
+                'matched_text': '',
+                'matcher': None,
+            })
+            continue
+
+        raw_limit = item.get('limit', 1)
+        if isinstance(raw_limit, bool) or not isinstance(raw_limit, int) or raw_limit < 1:
+            print(
+                f"[warn] invalid limit {raw_limit!r} on item {idx} (page {page_no}); skipped phrase: {raw_phrase_val[:80]!r}",
+                file=sys.stderr,
+            )
+            report['skipped'] += 1
+            report['items'].append({
+                'index': idx,
+                'item_id': item_id,
+                'page': page_no,
+                'phrase': raw_phrase_val,
+                'status': 'invalid_item',
+                'match_count': 0,
+                'written': 0,
+                'would_write': 0,
+                'coverage': 0.0,
+                'matched_text': '',
+                'matcher': None,
+            })
+            continue
+
+        raw_color = item.get('color', 'yellow')
+        if not isinstance(raw_color, str) or raw_color not in COLORS:
+            print(f"[warn] unknown color {raw_color!r} on item {idx} (page {page_no}); using 'yellow'", file=sys.stderr)
+            color = COLORS['yellow']
+        else:
+            color = COLORS[raw_color]
+
         page = doc[page_no - 1]
-        phrase = normalize_phrase(raw_phrase)
-        color = COLORS.get(item.get('color', 'yellow'), COLORS['yellow'])
-        note = item.get('note', '')
-        limit = int(item.get('limit', 1))
+        phrase = normalize_phrase(raw_phrase_val)
+        note = _extract_note(item)
+        limit = raw_limit
+
         groups = find_folded_matches(page, phrase)
         matcher = 'folded' if groups else None
         if not groups:
@@ -317,8 +489,8 @@ def main():
             groups = group_wrapped_hits(hits, page, phrase)
             if groups:
                 matcher = 'search_for'
-        if not groups and raw_phrase != phrase:
-            hits = page.search_for(raw_phrase, quads=True)
+        if not groups and raw_phrase_val != phrase:
+            hits = page.search_for(raw_phrase_val, quads=True)
             groups = group_wrapped_hits(hits, page, phrase)
             if groups:
                 matcher = 'search_for'
@@ -328,38 +500,125 @@ def main():
             if groups:
                 matcher = 'search_for'
         if not groups:
-            print(f"[warn] no match on page {page_no} for phrase: {raw_phrase[:80]!r}", file=sys.stderr)
+            print(f"[warn] no match on page {page_no} for phrase: {raw_phrase_val[:80]!r}", file=sys.stderr)
+            report['missed'] += 1
+            report['items'].append({
+                'index': idx,
+                'item_id': item_id,
+                'page': page_no,
+                'phrase': raw_phrase_val,
+                'status': 'miss',
+                'match_count': 0,
+                'written': 0,
+                'would_write': 0,
+                'coverage': 0.0,
+                'matched_text': '',
+                'matcher': None,
+            })
             continue
 
-        count = 0
-        for group in groups:
-            cov, _ = coverage_ratio(page, group, phrase)
+        if page_no not in seen_by_page:
+            seen_by_page[page_no] = _existing_coach_highlights(page)
+        seen = seen_by_page[page_no]
+
+        selected = groups[:limit]
+        if len(groups) > limit:
+            print(
+                f"[warn] ambiguous: {len(groups)} occurrences on page {page_no} (using first {limit}) "
+                f"for phrase: {raw_phrase_val[:80]!r}",
+                file=sys.stderr,
+            )
+
+        item_written = 0
+        item_would_write = 0
+        dup_count = 0
+        min_cov = 1.0
+        first_text = ''
+        for group in selected:
+            cov, got_text = coverage_ratio(page, group, phrase)
+            if not first_text:
+                first_text = got_text
+            if cov < min_cov:
+                min_cov = cov
             if cov < 0.90:
                 print(
-                    f"[warn] [partial] page {page_no} coverage {cov:.0%} for phrase: {raw_phrase[:80]!r}",
+                    f"[warn] [partial] page {page_no} coverage {cov:.0%} for phrase: {raw_phrase_val[:80]!r}",
                     file=sys.stderr,
                 )
+
+            anchor = union_rect(group)
+            if _is_duplicate_highlight(seen, anchor, note):
+                dup_count += 1
+                continue
+
+            seen.append((anchor, note.strip()))
+            item_would_write += 2 if note else 1
+            if args.dry_run:
+                continue
+
             annot_target = group[0] if len(group) == 1 else group
             a = page.add_highlight_annot(annot_target)
             a.set_colors(stroke=color)
             a.set_info(title=AUTHOR, content=note)
             a.update()
             added += 1
-            count += 1
+            item_written += 1
             if note:
-                anchor = union_rect(group)
                 t = page.add_text_annot((anchor.x1 + 8, anchor.y0), note)
                 t.set_info(title=AUTHOR, content=note)
                 t.update()
                 added += 1
-            if count >= limit:
-                break
-    save(doc, args.pdf)
+                item_written += 1
+
+        if dup_count == len(selected):
+            status = 'duplicate'
+            report['duplicate'] += 1
+        elif min_cov < 0.90:
+            status = 'partial'
+            report['partial'] += 1
+        elif len(groups) > limit:
+            status = 'ambiguous'
+            report['ambiguous'] += 1
+        else:
+            status = 'matched'
+            report['matched'] += 1
+
+        report['items'].append({
+            'index': idx,
+            'item_id': item_id,
+            'page': page_no,
+            'phrase': raw_phrase_val,
+            'status': status,
+            'match_count': len(groups),
+            'written': item_written,
+            'would_write': item_would_write,
+            'coverage': round(min_cov, 4),
+            'matched_text': first_text,
+            'matcher': matcher,
+        })
+
+    report['written_annotations'] = added
+    if not args.dry_run and added > 0:
+        save(doc, args.pdf)
     try:
         doc.close()
     except Exception:
         pass
-    print(added)
+
+    if args.report:
+        with open(args.report, 'w', encoding='utf-8') as f:
+            json.dump(report, f, ensure_ascii=False, indent=2)
+            f.write('\n')
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(added)
+
+    if args.strict and any(
+        it['status'] in {'miss', 'partial', 'invalid_page', 'invalid_item'} for it in report['items']
+    ):
+        sys.exit(1)
 
 
 if __name__ == '__main__':

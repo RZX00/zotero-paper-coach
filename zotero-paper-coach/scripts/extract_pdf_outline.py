@@ -8,7 +8,14 @@ import json
 import sys
 
 
+def _configure_stdio():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, 'reconfigure'):
+            stream.reconfigure(encoding='utf-8', errors='replace')
+
+
 def main():
+    _configure_stdio()
     ap = argparse.ArgumentParser()
     ap.add_argument('pdf')
     ap.add_argument('-o', '--output', help='Write JSON to this file (UTF-8) instead of stdout')
@@ -29,7 +36,6 @@ def main():
         with open(args.output, 'w', encoding='utf-8') as f:
             f.write(text + '\n')
     else:
-        sys.stdout.reconfigure(encoding='utf-8')
         print(text)
 
 
