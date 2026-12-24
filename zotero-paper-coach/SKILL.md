@@ -225,7 +225,7 @@ Optional helpers when needed:
 - OCR/text extraction tooling for scanned PDFs
 - SQLite inspection for local Zotero attachment lookup
 
-Before first write on a machine, mention missing required dependencies and ask before installing them. Install with the same interpreter that runs the scripts: `<python> -m pip install pymupdf`; check with `<python> -c "import fitz"`.
+Before first write on a machine, mention missing required dependencies and ask before installing them. Install with the same interpreter that runs the scripts: `<python> -m pip install -U pymupdf` (a current PyMuPDF release is recommended; older releases such as 1.25.3 can occasionally drop characters in `rawdict` extraction); check with `<python> -c "import fitz"`.
 Do not claim Zotero-native support unless it is actually implemented.
 
 ## Running the scripts

@@ -13,11 +13,13 @@ Input spec (JSON file):
 ]
 
 Implementation note:
-- Phrase matching normalizes whitespace so extracted text containing newlines can
-  still match wrapped PDF text.
-- If PyMuPDF's own search finds nothing, a second matcher compares NFKC-folded
-  text on both sides, so 'fi' matches a typeset 'ﬁ' ligature, and treats a hyphen
-  as optional, so 'prompt-based' matches 'prompt-' + line break + 'based'.
+- Phrase matching first compares NFKC-folded page text (normalizing ligatures,
+  curly quotes, dash/minus variants, line-end hyphenation, and CJK line wraps)
+  so inline font changes and cross-column wraps stay one highlight. Hyphen
+  fidelity prefers exact hyphen matches and refuses to drop numeric signs or
+  range hyphens.
+- If the folded matcher finds nothing, PyMuPDF's own search is used as a
+  fallback and checked for coverage (<90% emits [warn] [partial]).
 - Multi-line matches are grouped and written as a single highlight annotation
   where possible, instead of one annotation per line fragment.
 """
@@ -146,11 +148,35 @@ def phrase_regex(phrase):
             if prev_ch and prev_ch not in (' ', '-') and (_is_cjk(prev_ch) or _is_cjk(ch)):
                 parts.append(r'\s*')
             if ch == '-':
-                parts.append('-?')
+                parts.append('(-?)')
             else:
                 parts.append(re.escape(ch))
         after_hyphen = ch == '-'
     return ''.join(parts)
+
+
+def _hyphen_fidelity(m, text, owner):
+    """Score how faithfully a folded match preserved hyphens/signs in the phrase.
+
+    2 = every hyphen matched or was dropped only at a line break
+    1 = a non-numeric hyphen was omitted (e.g. 'pre-training' vs 'pretraining')
+    0 = a numeric sign or range hyphen was lost (e.g. '-0.12' vs '0.12', '1-5' vs '15')
+    """
+    level = 2
+    for k in range(1, (m.re.groups or 0) + 1):
+        if m.group(k):
+            continue
+        p = m.start(k)
+        a = owner[p - 1] if p > m.start() else None
+        b = owner[p] if p < m.end() else None
+        if a and b and a[0] != b[0]:  # dropped at a line end
+            continue
+        before = text[p - 1] if p > m.start() else ' '
+        after = text[p] if p < m.end() else ' '
+        if after.isdigit() and not before.isalpha():
+            return 0
+        level = 1
+    return level
 
 
 def find_folded_matches(page, phrase):
@@ -164,8 +190,10 @@ def find_folded_matches(page, phrase):
         return []
     lines = page_lines(page)
     text, owner = folded_stream(lines)
+    found = [(_hyphen_fidelity(m, text, owner), m) for m in re.finditer(pattern, text, re.IGNORECASE)]
+    best = max((lv for lv, m in found if m.group()), default=0)
     groups = []
-    for m in re.finditer(pattern, text, re.IGNORECASE):
+    for m in [m for lv, m in found if lv == best and lv > 0]:
         glyphs = [owner[i] for i in range(m.start(), m.end()) if owner[i]]
         if not glyphs:
             continue
@@ -215,13 +243,20 @@ def is_whole_phrase(page, hit, phrase):
     return bool(want) and want in got
 
 
+def is_whole_group(page, hits_group, phrase):
+    """True when the accumulated rects in hits_group already cover the whole phrase."""
+    want = ''.join(fold(phrase).split()).lower()
+    got = ''.join(fold(' '.join(page.get_textbox(rect_of(h)) for h in hits_group)).split()).lower()
+    return bool(want) and want in got
+
+
 def group_wrapped_hits(hits, page=None, phrase=''):
     """Group consecutive search hits that belong to one wrapped multi-line match.
 
     PyMuPDF returns one rect/quad per line fragment for wrapped matches. We merge
     nearby vertical fragments into a single logical occurrence so one highlight
-    can span multiple lines. A hit that already holds the whole phrase is never
-    merged with its neighbour: two separate occurrences on adjacent lines stay two.
+    can span multiple lines. Once a group already holds the whole phrase (or a hit
+    already holds the whole phrase on its own), it is never merged with its neighbour.
     """
     if not hits:
         return []
@@ -231,10 +266,10 @@ def group_wrapped_hits(hits, page=None, phrase=''):
 
     groups = [[hits[0]]]
     prev_rect = rect_of(hits[0])
-    prev_whole = whole(hits[0])
     for hit in hits[1:]:
         rect = rect_of(hit)
         this_whole = whole(hit)
+        group_complete = page is not None and is_whole_group(page, groups[-1], phrase)
         prev_h = max(prev_rect.height, 1)
         curr_h = max(rect.height, 1)
         same_line = abs(rect.y0 - prev_rect.y0) <= max(prev_h, curr_h) * 0.25
@@ -247,12 +282,11 @@ def group_wrapped_hits(hits, page=None, phrase=''):
             and -0.25 * max(prev_h, curr_h) <= (rect.x0 - prev_rect.x1) <= max(prev_h, curr_h) * 3.0
         )
 
-        if (wrapped_next_line or same_line_next) and not prev_whole and not this_whole:
+        if (wrapped_next_line or same_line_next) and not group_complete and not this_whole:
             groups[-1].append(hit)
         else:
             groups.append([hit])
         prev_rect = rect
-        prev_whole = this_whole
     return groups
 
 
@@ -374,12 +408,21 @@ def main():
     ap.add_argument('--strict', action='store_true', help='Exit with code 1 if any item is missed, partial, or invalid')
     args = ap.parse_args()
 
+    if args.report:
+        report_dir = os.path.dirname(os.path.abspath(args.report))
+        if report_dir and not os.path.isdir(report_dir):
+            sys.exit(f'[error] report directory does not exist: {report_dir}')
+
     plan = load_plan(args.plan_json)
 
     try:
         doc = fitz.open(args.pdf)
     except Exception as e:
         sys.exit(f'[error] cannot open PDF {args.pdf}: {e}')
+
+    if doc.needs_pass:
+        doc.close()
+        sys.exit(f'[error] {args.pdf} is password-protected; unlock it before annotating')
 
     if args.backup and not args.dry_run:
         # Shared with remove_coach_annots.py: only the first run creates it, so it
@@ -535,7 +578,11 @@ def main():
         min_cov = 1.0
         first_text = ''
         for group in selected:
-            cov, got_text = coverage_ratio(page, group, phrase)
+            if matcher == 'folded':
+                got_text = ' '.join(page.get_textbox(rect_of(g)) for g in group).strip()
+                cov = 1.0
+            else:
+                cov, got_text = coverage_ratio(page, group, phrase)
             if not first_text:
                 first_text = got_text
             if cov < min_cov:

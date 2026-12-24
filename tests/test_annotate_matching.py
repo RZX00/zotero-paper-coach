@@ -229,6 +229,79 @@ def test_cjk_wrapped_across_lines_matches():
     assert '本文提出一种将推理轨迹与任务动作' in ''.join(texts) and '交替结合的新型提示框架。' in ''.join(texts), texts
 
 
+def test_hyphen_fidelity_protects_signs_ranges_and_prefers_exact():
+    # 1) Page only has positive 0.12 -> searching -0.12 must NOT match.
+    def build_pos_only(doc):
+        p = doc.new_page()
+        p.insert_text((72, 100), 'The effect was 0.12 overall.', fontsize=11)
+
+    count, err, n_highlights, _, _ = run_custom_plan(build_pos_only, 'effect was \u22120.12')
+    assert (count, n_highlights) == (0, 0), (count, n_highlights, err)
+    assert '[warn] no match' in err, err
+
+    # 2) Page has 0.12 first, then -0.12 -> must highlight -0.12 only (no ambiguous warn).
+    def build_pos_and_neg(doc):
+        p = doc.new_page()
+        p.insert_font(fontname='F0', fontbuffer=fitz.Font('helv').buffer)
+        p.insert_text((72, 100), 'First effect was 0.12 here.', fontname='F0', fontsize=11)
+        p.insert_text((72, 120), 'Second effect was \u22120.12 here.', fontname='F0', fontsize=11)
+
+    count, err, n_highlights, _, texts = run_custom_plan(build_pos_and_neg, 'effect was \u22120.12')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert err == '', err
+    assert '\u22120.12' in ' '.join(texts) or '-0.12' in ' '.join(texts), texts
+
+    # 3) Page has '15 people' before '1–5 people' -> must highlight '1–5 people'.
+    def build_range(doc):
+        p = doc.new_page()
+        p.insert_font(fontname='F0', fontbuffer=fitz.Font('helv').buffer)
+        p.insert_text((72, 100), 'We interviewed 15 people in phase one.', fontname='F0', fontsize=11)
+        p.insert_text((72, 120), 'Each group had 1\u20135 people in phase two.', fontname='F0', fontsize=11)
+
+    count, err, n_highlights, _, texts = run_custom_plan(build_range, '1\u20135 people')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert err == '', err
+    assert '1\u20135' in ' '.join(texts), texts
+
+    # 4) Page has 'pretraining' before 'pre-training' -> must prefer exact 'pre-training'.
+    def build_compound(doc):
+        p = doc.new_page()
+        p.insert_text((72, 100), 'Standard pretraining uses large corpora.', fontsize=11)
+        p.insert_text((72, 120), 'Stage two pre-training improves transfer.', fontsize=11)
+
+    count, err, n_highlights, _, texts = run_custom_plan(build_compound, 'pre-training')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+    assert err == '', err
+    assert 'pre-training' in ' '.join(texts), texts
+
+    # 5) Letter-hyphen-digit ('COVID-19') can still match 'COVID19' when no exact form exists.
+    def build_covid(doc):
+        p = doc.new_page()
+        p.insert_text((72, 100), 'Data collected during COVID19 lockdowns.', fontsize=11)
+
+    count, err, n_highlights, _, _ = run_custom_plan(build_covid, 'COVID-19')
+    assert (count, n_highlights) == (2, 1), (count, n_highlights, err)
+
+
+def test_group_wrapped_hits_does_not_merge_adjacent_wrapped_occurrences():
+    sys.path.insert(0, str(SCRIPT.parent))
+    try:
+        import annotate_pdf
+        doc = fitz.open()
+        try:
+            page = doc.new_page()
+            page.insert_text((72, 100), 'see alpha', fontsize=11)
+            page.insert_text((72, 118), 'beta alpha', fontsize=11)
+            page.insert_text((72, 136), 'beta end', fontsize=11)
+            hits = page.search_for('alpha beta', quads=True)
+            groups = annotate_pdf.group_wrapped_hits(hits, page, 'alpha beta')
+            assert [len(g) for g in groups] == [2, 2], [len(g) for g in groups]
+        finally:
+            doc.close()
+    finally:
+        sys.path.pop(0)
+
+
 def test_text_not_on_page_is_still_reported():
     count, err, n_highlights, _ = run_plan('this sentence is nowhere on the page')
     assert (count, n_highlights) == (0, 0)

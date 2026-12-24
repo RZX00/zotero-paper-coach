@@ -60,6 +60,15 @@ def start_mock_connector(state):
                     'body_len': len(body),
                     'body_sha256': hashlib.sha256(body).hexdigest(),
                 })
+                if state.get('truncated_5xx'):
+                    self.send_response(502)
+                    self.send_header('Content-Type', 'text/plain')
+                    self.send_header('Content-Length', '100')
+                    self.end_headers()
+                    self.wfile.write(b'short')
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
                 delay = state.get('post_delay', 0.0)
                 if delay:
                     time.sleep(delay)
@@ -231,6 +240,35 @@ def test_import_timeout_during_post_reports_imported_unknown():
         assert data['ok'] is False and data['imported'] == 'unknown', data
         assert 'check Zotero before retrying' in data.get('warning', ''), data
         assert data.get('sessionID', '').startswith('paper-coach-'), data
+
+
+def test_import_5xx_with_truncated_body_still_reports_imported_unknown():
+    with tempfile.TemporaryDirectory() as tmp:
+        data_dir = Path(tmp) / 'zotero'
+        pdf = Path(tmp) / 'paper.pdf'
+        make_fake_pdf(pdf)
+        state = {
+            'requests': [],
+            'storage_root': data_dir / 'storage',
+            'truncated_5xx': True,
+        }
+        server, base_url = start_mock_connector(state)
+        try:
+            r = run_import(
+                pdf,
+                '--json',
+                '--data-dir', data_dir,
+                '--connector-url', base_url,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        assert r.returncode == 1
+        data = json.loads(r.stdout.decode('utf-8'))
+        assert data['ok'] is False and data['imported'] == 'unknown', data
+        assert data.get('status') == 502, data
+        assert 'check Zotero before retrying' in data.get('warning', ''), data
 
 
 def test_ping_failure_reports_imported_false():

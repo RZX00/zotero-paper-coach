@@ -67,12 +67,20 @@ def get_selected_collection(timeout: float = 3.0, connector_base: str = CONNECTO
         return json.loads(resp.read().decode('utf-8', 'replace'))
 
 
+def _read_error_body(err: urllib.error.HTTPError) -> str:
+    try:
+        return err.read().decode('utf-8', 'replace')
+    except Exception as read_err:
+        return f'{err} (error body unreadable: {read_err})'
+
+
 def import_pdf(
     pdf_path: pathlib.Path,
     title: str,
     timeout: float = 120.0,
     connector_base: str = CONNECTOR_BASE,
     session_id: Optional[str] = None,
+    data: Optional[bytes] = None,
 ) -> dict:
     session_id = session_id or ('paper-coach-' + uuid.uuid4().hex)
     meta = {
@@ -80,7 +88,8 @@ def import_pdf(
         'url': pdf_path.as_uri(),
         'title': title,
     }
-    data = pdf_path.read_bytes()
+    if data is None:
+        data = pdf_path.read_bytes()
     req = urllib.request.Request(
         connector_base.rstrip('/') + '/connector/saveStandaloneAttachment',
         method='POST',
@@ -196,12 +205,13 @@ def main() -> int:
     session_id = 'paper-coach-' + uuid.uuid4().hex
     started = time.time()
 
-    # Phase 1: pre-POST probes (safe to retry on failure).
+    # Phase 1: pre-POST probes and local PDF read (safe to retry on failure).
     try:
+        pdf_bytes = pdf_path.read_bytes()
         ping_connector(connector_base=connector_base)
         target = get_selected_collection(connector_base=connector_base)
     except urllib.error.HTTPError as e:
-        body = e.read().decode('utf-8', 'replace')
+        body = _read_error_body(e)
         result = {
             'ok': False,
             'imported': False,
@@ -224,9 +234,10 @@ def main() -> int:
                 timeout=args.timeout,
                 connector_base=connector_base,
                 session_id=session_id,
+                data=pdf_bytes,
             )
         except urllib.error.HTTPError as e:
-            body = e.read().decode('utf-8', 'replace')
+            body = _read_error_body(e)
             if 400 <= e.code < 500:
                 result = {
                     'ok': False,
